@@ -1,103 +1,74 @@
-name: Build (native toolchain)
+name: Build
 
 on:
+  push:
+    branches: [main, master]
+    tags: ['**']
+  pull_request:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Create/update GitHub Release using versionCode-versionName from module.prop'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
+          distribution: temurin
           java-version: '21'
-          distribution: 'temurin'
 
-      - name: Setup Android SDK
+      - name: Set up Android SDK
         uses: android-actions/setup-android@v4
 
-      - name: Install platform + build-tools
-        run: |
-          sdkmanager "platforms;android-36" "build-tools;36.0.0"
+      - name: Install platform and build-tools
+        run: sdkmanager --install "platforms;android-36" "build-tools;36.0.0"
 
-      - name: Resolve dependency jars from AAR
-        run: |
-          set -e
-          REPO=https://repo.maven.apache.org/maven2/io/github/libxposed
-          mkdir -p deps
-          for a in api interface service; do
-            curl -fsSL "$REPO/$a/102.0.0/$a-102.0.0.aar" -o "deps/$a.aar"
-            unzip -o -q "deps/$a.aar" classes.jar -d "deps/$a"
-          done
+      - name: Build APK
+        run: bash scripts/build.sh
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
 
-      - name: Compile NfcHook.java
-        run: |
-          set -e
-          ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar"
-          CP="$ANDROID_JAR:deps/api/classes.jar:deps/interface/classes.jar"
-          mkdir -p classes
-          javac -source 17 -target 17 -cp "$CP" -d classes src/NfcHook.java
-
-      - name: Dex
-        run: |
-          set -e
-          D8="$ANDROID_HOME/build-tools/36.0.0/d8"
-          ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar"
-          mkdir -p dexout
-          # Bundle libxposed service (contains XposedProvider) so the framework
-          # can bind the provider declared in the manifest.
-          "$D8" --lib "$ANDROID_JAR" --output dexout \
-            $(find classes -name '*.class') deps/service/classes.jar
-          cp dexout/classes.dex ./classes.dex
-
-      - name: Build resources
-        run: |
-          set -e
-          AAPT2="$ANDROID_HOME/build-tools/36.0.0/aapt2"
-          ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar"
-          mkdir -p build
-          # Minimal manifest for a bare Xposed module (no resources, no app icon).
-          cat > build/AndroidManifest.xml <<'EOF'
-          <?xml version="1.0" encoding="utf-8"?>
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-              package="com.nfchider">
-            <application android:label="NFC Hider">
-              <provider
-                  android:name="io.github.libxposed.service.XposedProvider"
-                  android:authorities="com.nfchider.XposedService"
-                  android:exported="true" />
-              <meta-data android:name="xposedminversion" android:value="101" />
-            </application>
-          </manifest>
-          EOF
-          "$AAPT2" link -o build/base.apk -I "$ANDROID_JAR" \
-            --manifest build/AndroidManifest.xml --min-sdk-version 29 \
-            --target-sdk-version 36 --version-code 2 --version-name 2.0
-          cd build && unzip -o -q base.apk && cp ../classes.dex . && \
-            mkdir -p META-INF/xposed && \
-            printf 'com.nfchider.NfcHook\n' > META-INF/xposed/java_init.list && \
-            cp ../src/module.prop META-INF/xposed/module.prop && \
-            zip -q -r base.dexed.apk AndroidManifest.xml classes.dex resources.arsc META-INF/xposed
-
-      - name: Sign
-        run: |
-          set -e
-          BT="$ANDROID_HOME/build-tools/36.0.0"
-          keytool -genkeypair -noprompt \
-            -alias debug -keyalg RSA -keysize 2048 -validity 10000 \
-            -keystore debug.jks -storepass android -keypass android \
-            -dname "CN=NfcHider" >/dev/null 2>&1
-          cp build/base.dexed.apk build/NfcHider.apk
-          "$BT/apksigner" sign --ks debug.jks --ks-pass pass:android \
-            --key-pass pass:android build/NfcHider.apk
-
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v7
         with:
           name: NfcHider
-          path: build/NfcHider.apk
+          path: build/dist/*.apk
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Download APK artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: NfcHider
+          path: dist
+
+      - name: Publish release (Xposed-Modules-Repo format)
+        run: bash scripts/release.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
