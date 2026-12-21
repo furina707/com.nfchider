@@ -6,6 +6,13 @@
 #   asset      = dist/NfcHider-v<versionName>-<versionCode>-release.apk
 # Requires GH_TOKEN (or `gh auth login` locally) and dist/ populated by the
 # workflow's download-artifact step.
+#
+# Optional distribution target:
+#   RELEASE_REPO=Xposed-Modules-Repo/com.nfchider
+#     Publish into that repository instead of the current one. Its tag is
+#     created from RELEASE_BRANCH (default: main) because source repo tags do
+#     not exist there, and README.md / SUMMARY / module.prop / CHANGELOG.md are
+#     synced to RELEASE_BRANCH so the module index sees current metadata.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -24,6 +31,8 @@ esac
 
 TAG="${VERSION_CODE}-${VERSION_NAME}"
 APK="dist/NfcHider-v${VERSION_NAME}-${VERSION_CODE}-release.apk"
+TARGET_REPO="${RELEASE_REPO:-}"
+RELEASE_BRANCH="${RELEASE_BRANCH:-main}"
 
 if [ ! -f "$APK" ]; then
   echo "error: $APK not found; dist/ contains:" >&2
@@ -35,6 +44,30 @@ if [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [ "${GITHUB_REF_NAME:-}" != "$TAG" ]; t
   echo "error: tag '${GITHUB_REF_NAME}' does not match module.prop." >&2
   echo "       Xposed-Modules-Repo requires tag '<versionCode>-<versionName>' = '$TAG'." >&2
   exit 1
+fi
+
+GH=(gh)
+if [ -n "$TARGET_REPO" ]; then
+  GH=(gh -R "$TARGET_REPO")
+fi
+
+# Sync repository metadata required by Xposed-Modules-Repo to the target repo.
+if [ -n "$TARGET_REPO" ]; then
+  for file in README.md SUMMARY module.prop CHANGELOG.md; do
+    [ -f "$file" ] || continue
+    api_path="repos/$TARGET_REPO/contents/$file"
+    sha="$(gh api "$api_path?ref=$RELEASE_BRANCH" --jq '.sha' 2>/dev/null || true)"
+    content_b64="$(base64 < "$file" | tr -d '\r\n')"
+    args=(--method PUT "$api_path"
+      -f "message=chore: sync $file for $TAG"
+      -f "content=$content_b64"
+      -f "branch=$RELEASE_BRANCH")
+    if [ -n "$sha" ]; then
+      args+=(-f "sha=$sha")
+    fi
+    gh api "${args[@]}" >/dev/null
+    echo "synced: $file -> $TARGET_REPO@$RELEASE_BRANCH"
+  done
 fi
 
 mkdir -p build
@@ -51,16 +84,23 @@ if [ ! -s "$NOTES" ]; then
   printf 'NFC Hider %s\n' "$VERSION_NAME" > "$NOTES"
 fi
 
-if gh release view "$TAG" >/dev/null 2>&1; then
-  gh release edit "$TAG" --title "$VERSION_NAME" --notes-file "$NOTES"
-  gh release upload "$TAG" "$APK" --clobber
+if "${GH[@]}" release view "$TAG" >/dev/null 2>&1; then
+  "${GH[@]}" release edit "$TAG" --title "$VERSION_NAME" --notes-file "$NOTES"
+  "${GH[@]}" release upload "$TAG" "$APK" --clobber
 else
-  if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
-    gh release create "$TAG" "$APK" --title "$VERSION_NAME" --notes-file "$NOTES" --verify-tag
+  if [ -n "$TARGET_REPO" ]; then
+    # The tag does not exist in the distribution repo yet; create it from the
+    # target branch rather than the source repo's SHA.
+    "${GH[@]}" release create "$TAG" "$APK" \
+      --title "$VERSION_NAME" --notes-file "$NOTES" --target "$RELEASE_BRANCH"
+  elif [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+    "${GH[@]}" release create "$TAG" "$APK" \
+      --title "$VERSION_NAME" --notes-file "$NOTES" --verify-tag
   else
-    gh release create "$TAG" "$APK" --title "$VERSION_NAME" --notes-file "$NOTES" \
+    "${GH[@]}" release create "$TAG" "$APK" \
+      --title "$VERSION_NAME" --notes-file "$NOTES" \
       --target "${GITHUB_SHA:-$(git rev-parse HEAD)}"
   fi
 fi
 
-echo "release: $TAG"
+echo "release: $TAG${TARGET_REPO:+ ($TARGET_REPO)}"

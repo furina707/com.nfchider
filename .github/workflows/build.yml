@@ -71,4 +71,5 @@ jobs:
       - name: Publish release (Xposed-Modules-Repo format)
         run: bash scripts/release.sh
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.XPOSED_REPO_TOKEN || github.token }}
+          RELEASE_REPO: ${{ secrets.XPOSED_REPO_TOKEN != '' && 'Xposed-Modules-Repo/com.nfchider' || '' }}

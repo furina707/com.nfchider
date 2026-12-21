@@ -47,6 +47,9 @@ LSPosed 模块：对作用域内选中的应用隐藏 NFC 硬件。基于 libxpo
 - push 到 `main` / `master`、PR：只构建并上传 artifact
 - push 任意 tag：构建后校验 tag 是否等于 `<versionCode>-<versionName>`，通过才创建/更新 Release
 - 手动 `workflow_dispatch` 且勾选 `publish`：用当前 `module.prop` 的版本号创建/更新 Release
+- 配置了 `XPOSED_REPO_TOKEN` secret 时，Release 与 `README.md`、`SUMMARY`、`module.prop`、`CHANGELOG.md` 会发布/同步到 `Xposed-Modules-Repo/com.nfchider`（tag 在目标仓库从 `main` 创建）；未配置时发布到当前仓库。
+
+`XPOSED_REPO_TOKEN` 需要是对 `Xposed-Modules-Repo/com.nfchider` 有 `contents: write` 权限的 token（当前仓库已配置）。
 
 ## 签名配置
 
@@ -74,6 +77,8 @@ bash scripts/build.sh
 ```bash
 mkdir -p dist && cp build/dist/*.apk dist/
 bash scripts/release.sh
+# 发布到模块仓库：
+RELEASE_REPO=Xposed-Modules-Repo/com.nfchider GH_TOKEN=<token> bash scripts/release.sh
 ```
 
 ## 发布新版本
