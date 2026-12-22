@@ -59,6 +59,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      HAS_DIST_REPO: ${{ secrets.XPOSED_REPO_TOKEN != '' }}
     steps:
       - uses: actions/checkout@v7
 
@@ -68,8 +70,14 @@ jobs:
           name: NfcHider
           path: dist
 
-      - name: Publish release (Xposed-Modules-Repo format)
+      - name: Publish release (distribution repository)
         run: bash scripts/release.sh
         env:
           GH_TOKEN: ${{ secrets.XPOSED_REPO_TOKEN || github.token }}
           RELEASE_REPO: ${{ secrets.XPOSED_REPO_TOKEN != '' && 'Xposed-Modules-Repo/com.nfchider' || '' }}
+
+      - name: Mirror release to this repository
+        if: ${{ env.HAS_DIST_REPO == 'true' }}
+        run: bash scripts/release.sh
+        env:
+          GH_TOKEN: ${{ github.token }}

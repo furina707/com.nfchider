@@ -96,6 +96,11 @@ else
   elif [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
     "${GH[@]}" release create "$TAG" "$APK" \
       --title "$VERSION_NAME" --notes-file "$NOTES" --verify-tag
+  elif git ls-remote --tags origin "refs/tags/$TAG" 2>/dev/null | grep -q .; then
+    # Tag already exists in this repository (e.g. mirrored from the source
+    # repo on workflow_dispatch): attach the release to it as-is.
+    "${GH[@]}" release create "$TAG" "$APK" \
+      --title "$VERSION_NAME" --notes-file "$NOTES" --verify-tag
   else
     "${GH[@]}" release create "$TAG" "$APK" \
       --title "$VERSION_NAME" --notes-file "$NOTES" \
